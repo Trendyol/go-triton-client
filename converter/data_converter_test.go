@@ -124,6 +124,8 @@ func TestSerializeTensor(t *testing.T) {
 		expectErr bool
 	}{
 		{"int slice", []int{1, 2, 3}, serializeInt64([]int64{1, 2, 3}), false},
+		{"int8 slice", []int8{-1, 2, 3}, []byte{0xff, 2, 3}, false},
+		{"int16 slice", []int16{1, 2, 3}, []byte{1, 0, 2, 0, 3, 0}, false},
 		{"int32 slice", []int32{1, 2, 3}, serializeInt32([]int32{1, 2, 3}), false},
 		{"int64 slice", []int64{1, 2, 3}, serializeInt64([]int64{1, 2, 3}), false},
 		{"uint8 slice", tensors.Uint8Tensor{1, 2, 3}, serializeUint8([]uint8{1, 2, 3}), false},
@@ -331,8 +333,11 @@ func TestFlattenData(t *testing.T) {
 		expected []any
 	}{
 		{"int slice", []int{1, 2, 3}, []any{1, 2, 3}},
+		{"int8 slice", []int8{-1, 2, 3}, []any{int8(-1), int8(2), int8(3)}},
+		{"int16 slice", []int16{1, 2, 3}, []any{int16(1), int16(2), int16(3)}},
 		{"int32 slice", []int32{1, 2, 3}, []any{int32(1), int32(2), int32(3)}},
 		{"int64 slice", []int64{1, 2, 3}, []any{int64(1), int64(2), int64(3)}},
+		{"uint8 tensor", tensors.Uint8Tensor{1, 2, 3}, []any{uint8(1), uint8(2), uint8(3)}},
 		{"uint16 slice", []uint16{1, 2, 3}, []any{uint16(1), uint16(2), uint16(3)}},
 		{"uint32 slice", []uint32{1, 2, 3}, []any{uint32(1), uint32(2), uint32(3)}},
 		{"uint64 slice", []uint64{1, 2, 3}, []any{uint64(1), uint64(2), uint64(3)}},
@@ -663,6 +668,26 @@ func TestDeserializeBytesTensor_UnexpectedEnd(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "unexpected end of tensor") {
 		t.Errorf("Expected 'unexpected end of tensor' prefix, got '%v'", err)
 	}
+}
+
+func TestDeserializeBytesTensor_NegativeLength(t *testing.T) {
+	buf := make([]byte, 4)
+	binary.LittleEndian.PutUint32(buf, uint32(0xffffffff)) // -1 as int32
+
+	_, err := DeserializeBytesTensor(buf)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "negative")
+}
+
+func TestReshape_NegativeDimensions(t *testing.T) {
+	_, err := Reshape1D([]int{1}, []int64{-1})
+	require.Error(t, err)
+
+	_, err = Reshape2D([]int{1}, []int64{-1, -1})
+	require.Error(t, err)
+
+	_, err = Reshape3D([]int{1}, []int64{-1, -1, 1})
+	require.Error(t, err)
 }
 
 func TestConvertByteSliceToInt64Slice(t *testing.T) {
@@ -1033,6 +1058,31 @@ func benchmarkTritonConverterDim(b *testing.B, batch, dim int) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
 			_, _ = DeserializeFloat16Tensor32(fp16Bytes)
+		}
+	})
+}
+
+func BenchmarkStringTensorSerialization(b *testing.B) {
+	input := make([]string, 256)
+	for i := range input {
+		input[i] = "sample-product-title-for-triton-inference"
+	}
+	encoded, err := SerializeTensor(input)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("SerializeTensor_string", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_, _ = SerializeTensor(input)
+		}
+	})
+
+	b.Run("DeserializeBytesTensor", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_, _ = DeserializeBytesTensor(encoded)
 		}
 	})
 }
