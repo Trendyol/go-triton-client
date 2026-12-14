@@ -10,13 +10,13 @@ import (
 // InferResult represents the result of an inference operation using gRPC.
 type InferResult struct {
 	*base.BaseInferResult
+	outputBufferLengths map[string]int
 }
 
 // NewInferResult creates a new gRPC InferResult instance.
 func NewInferResult(responseWrapper base.ResponseWrapper, verbose bool) (base.InferResult, error) {
 	result := base.InferOutputs{}
 	var buffer []byte
-	outputNameToBufferMap := make(map[string]int, len(result.Outputs))
 
 	response, ok := responseWrapper.GetResponse().(*grpc_generated_v2.ModelInferResponse)
 	if !ok {
@@ -25,11 +25,15 @@ func NewInferResult(responseWrapper base.ResponseWrapper, verbose bool) (base.In
 	result.ModelName = response.ModelName
 	result.ModelVersion = response.ModelVersion
 
+	outputNameToBufferMap := make(map[string]int, len(response.Outputs))
+	outputBufferLengths := make(map[string]int, len(response.Outputs))
+
 	outputs := make([]*base.BaseInferOutput, len(response.Outputs))
 	if len(response.Outputs) == 1 && len(response.RawOutputContents) == 1 {
 		output := response.Outputs[0]
 		buffer = response.RawOutputContents[0]
 		outputNameToBufferMap[output.GetName()] = 0
+		outputBufferLengths[output.GetName()] = len(buffer)
 		outputs[0] = &base.BaseInferOutput{
 			Name:     output.Name,
 			Datatype: output.Datatype,
@@ -43,7 +47,10 @@ func NewInferResult(responseWrapper base.ResponseWrapper, verbose bool) (base.In
 		buffer = make([]byte, 0, totalLen)
 		bufferIndex := 0
 		for i, output := range response.Outputs {
-			dataBuffer := response.RawOutputContents[i]
+			var dataBuffer []byte
+			if i < len(response.RawOutputContents) {
+				dataBuffer = response.RawOutputContents[i]
+			}
 
 			modelOutput := &base.BaseInferOutput{
 				Name:     output.Name,
@@ -52,6 +59,7 @@ func NewInferResult(responseWrapper base.ResponseWrapper, verbose bool) (base.In
 			}
 
 			outputNameToBufferMap[output.GetName()] = bufferIndex
+			outputBufferLengths[output.GetName()] = len(dataBuffer)
 			bufferIndex += len(dataBuffer)
 			buffer = append(buffer, dataBuffer...)
 
@@ -72,6 +80,7 @@ func NewInferResult(responseWrapper base.ResponseWrapper, verbose bool) (base.In
 			OutputNameToBufferMap: outputNameToBufferMap,
 			Buffer:                buffer,
 		},
+		outputBufferLengths: outputBufferLengths,
 	}, nil
 }
 
@@ -137,8 +146,21 @@ func getAsSlice[T any](name string, inferResult *InferResult, deserializer func(
 		return nil, err
 	}
 
-	startIndex := inferResult.OutputNameToBufferMap[name]
-	endIndex := startIndex + len(inferResult.Buffer[startIndex:])
+	startIndex, ok := inferResult.OutputNameToBufferMap[name]
+	if !ok {
+		return nil, fmt.Errorf("output %s not found in buffer map", name)
+	}
+
+	length, hasLen := inferResult.outputBufferLengths[name]
+	if !hasLen {
+		length = len(inferResult.Buffer) - startIndex
+	}
+
+	endIndex := startIndex + length
+	if startIndex < 0 || length < 0 || endIndex > len(inferResult.Buffer) {
+		return nil, fmt.Errorf("output %s buffer bounds [%d:%d] out of range (buffer len %d)", name, startIndex, endIndex, len(inferResult.Buffer))
+	}
+
 	dataBuffer := inferResult.Buffer[startIndex:endIndex]
 
 	return deserializer(dataBuffer)
