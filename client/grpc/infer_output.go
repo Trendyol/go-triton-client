@@ -34,10 +34,34 @@ func (output *InferOutput) GetTensor() any {
 			continue
 		}
 		switch v := value.(type) {
+		case bool:
+			requestedOutput.Parameters[key] = &grpc_generated_v2.InferParameter{
+				ParameterChoice: &grpc_generated_v2.InferParameter_BoolParam{
+					BoolParam: v,
+				},
+			}
 		case int:
 			requestedOutput.Parameters[key] = &grpc_generated_v2.InferParameter{
 				ParameterChoice: &grpc_generated_v2.InferParameter_Int64Param{
 					Int64Param: int64(v),
+				},
+			}
+		case int64:
+			requestedOutput.Parameters[key] = &grpc_generated_v2.InferParameter{
+				ParameterChoice: &grpc_generated_v2.InferParameter_Int64Param{
+					Int64Param: v,
+				},
+			}
+		case uint64:
+			requestedOutput.Parameters[key] = &grpc_generated_v2.InferParameter{
+				ParameterChoice: &grpc_generated_v2.InferParameter_Uint64Param{
+					Uint64Param: v,
+				},
+			}
+		case float64:
+			requestedOutput.Parameters[key] = &grpc_generated_v2.InferParameter{
+				ParameterChoice: &grpc_generated_v2.InferParameter_DoubleParam{
+					DoubleParam: v,
 				},
 			}
 		case string:

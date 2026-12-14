@@ -112,7 +112,7 @@ func TestInferInput_GetTensor(t *testing.T) {
 			rawData:  nil,
 			data:     []any{uint8(5), uint8(6), uint8(7)},
 			expectedContents: &grpc_generated_v2.InferTensorContents{
-				UintContents: uInt8SliceToUint32Slice([]uint8{5, 6, 7}),
+				UintContents: []uint32{5, 6, 7},
 			},
 		},
 		{
@@ -122,7 +122,7 @@ func TestInferInput_GetTensor(t *testing.T) {
 			rawData:  nil,
 			data:     []any{uint16(100), uint16(200)},
 			expectedContents: &grpc_generated_v2.InferTensorContents{
-				UintContents: uInt16SliceToUint32Slice([]uint16{100, 200}),
+				UintContents: []uint32{100, 200},
 			},
 		},
 		{
@@ -152,7 +152,7 @@ func TestInferInput_GetTensor(t *testing.T) {
 			rawData:  nil,
 			data:     []any{int8(-1), int8(0), int8(1)},
 			expectedContents: &grpc_generated_v2.InferTensorContents{
-				IntContents: int8SliceToInt32Slice([]int8{-1, 0, 1}),
+				IntContents: []int32{-1, 0, 1},
 			},
 		},
 		{
@@ -162,7 +162,7 @@ func TestInferInput_GetTensor(t *testing.T) {
 			rawData:  nil,
 			data:     []any{int16(-50), int16(50)},
 			expectedContents: &grpc_generated_v2.InferTensorContents{
-				IntContents: int16SliceToInt32Slice([]int16{-50, 50}),
+				IntContents: []int32{-50, 50},
 			},
 		},
 		{
@@ -203,6 +203,16 @@ func TestInferInput_GetTensor(t *testing.T) {
 			data:     []any{"foo"},
 			expectedContents: &grpc_generated_v2.InferTensorContents{
 				BytesContents: [][]byte{[]byte("foo")},
+			},
+		},
+		{
+			name:     "BYTES_ByteSlice",
+			datatype: "BYTES",
+			shape:    []int64{1, 2},
+			rawData:  nil,
+			data:     []any{[]byte("bar"), "baz"},
+			expectedContents: &grpc_generated_v2.InferTensorContents{
+				BytesContents: [][]byte{[]byte("bar"), []byte("baz")},
 			},
 		},
 		{
