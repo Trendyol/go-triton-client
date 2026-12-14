@@ -1,9 +1,12 @@
 package grpc
 
 import (
+	"encoding/binary"
+	"math"
+	"testing"
+
 	"github.com/Trendyol/go-triton-client/client/grpc/grpc_generated_v2"
 	"github.com/Trendyol/go-triton-client/mocks"
-	"testing"
 
 	"go.uber.org/mock/gomock"
 )
@@ -761,5 +764,114 @@ func TestInferResult_AsSlice_MissingBufferMapEntry(t *testing.T) {
 	}
 	if err.Error() != "output output0 not found" {
 		t.Errorf("Expected error 'output output0 not found', got %v", err)
+	}
+}
+
+func TestInferResult_MultiOutputFloat32Slice_DoesNotBleedAcrossOutputs(t *testing.T) {
+	mockController := gomock.NewController(t)
+	defer mockController.Finish()
+
+	mockResponseWrapper := mocks.NewMockResponseWrapper(mockController)
+
+	encodeFloat32s := func(vals ...float32) []byte {
+		buf := make([]byte, len(vals)*4)
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(buf[i*4:(i+1)*4], math.Float32bits(v))
+		}
+		return buf
+	}
+
+	response := &grpc_generated_v2.ModelInferResponse{
+		ModelName:    "level1_ranking",
+		ModelVersion: "1",
+		Outputs: []*grpc_generated_v2.ModelInferResponse_InferOutputTensor{
+			{Name: "output__0", Datatype: "FP32", Shape: []int64{2, 1}},
+			{Name: "ad_scores", Datatype: "FP32", Shape: []int64{2, 1}},
+			{Name: "ctr_prediction", Datatype: "FP32", Shape: []int64{2, 1}},
+			{Name: "cr_prediction", Datatype: "FP32", Shape: []int64{2, 1}},
+		},
+		RawOutputContents: [][]byte{
+			encodeFloat32s(0.1, 0.2),
+			encodeFloat32s(0.3, 0.4),
+			encodeFloat32s(0.5, 0.6),
+			encodeFloat32s(0.7, 0.8),
+		},
+	}
+
+	mockResponseWrapper.EXPECT().GetResponse().Return(response).Times(1)
+
+	resultInterface, err := NewInferResult(mockResponseWrapper, false)
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+
+	expected := map[string][]float32{
+		"output__0":      {0.1, 0.2},
+		"ad_scores":      {0.3, 0.4},
+		"ctr_prediction": {0.5, 0.6},
+		"cr_prediction":  {0.7, 0.8},
+	}
+
+	for name, want := range expected {
+		got, err := resultInterface.AsFloat32Slice(name)
+		if err != nil {
+			t.Fatalf("AsFloat32Slice(%s) unexpected error: %v", name, err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("AsFloat32Slice(%s) len = %d, want %d (%v)", name, len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("AsFloat32Slice(%s)[%d] = %v, want %v", name, i, got[i], want[i])
+			}
+		}
+	}
+}
+
+func TestInferResult_EmptyOutputInt32Slice_HandlesEmptyRawContentsWithoutPanic(t *testing.T) {
+	cases := []struct {
+		name              string
+		rawOutputContents [][]byte
+	}{
+		{
+			name:              "empty byte slice in RawOutputContents",
+			rawOutputContents: [][]byte{{}},
+		},
+		{
+			name:              "nil RawOutputContents",
+			rawOutputContents: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
+
+			mockResponseWrapper := mocks.NewMockResponseWrapper(mockController)
+			response := &grpc_generated_v2.ModelInferResponse{
+				ModelName:    "level2_slots",
+				ModelVersion: "1",
+				Outputs: []*grpc_generated_v2.ModelInferResponse_InferOutputTensor{
+					{Name: "applied_slots", Datatype: "INT32", Shape: []int64{0}},
+				},
+				RawOutputContents: tc.rawOutputContents,
+			}
+
+			mockResponseWrapper.EXPECT().GetResponse().Return(response).Times(1)
+
+			resultInterface, err := NewInferResult(mockResponseWrapper, false)
+			if err != nil {
+				t.Fatalf("Expected no error, got %v", err)
+			}
+
+			got, err := resultInterface.AsInt32Slice("applied_slots")
+			if err != nil {
+				t.Fatalf("AsInt32Slice unexpected error: %v", err)
+			}
+			if len(got) != 0 {
+				t.Errorf("Expected empty slice, got %v", got)
+			}
+		})
 	}
 }
