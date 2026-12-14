@@ -875,3 +875,76 @@ func TestInferResult_EmptyOutputInt32Slice_HandlesEmptyRawContentsWithoutPanic(t
 		})
 	}
 }
+
+func TestInferResult_MultiOutputMixedDtypeAlignment(t *testing.T) {
+	mockController := gomock.NewController(t)
+	defer mockController.Finish()
+
+	mockResponseWrapper := mocks.NewMockResponseWrapper(mockController)
+
+	fp32Buf := make([]byte, 8)
+	binary.LittleEndian.PutUint32(fp32Buf[0:4], math.Float32bits(1.25))
+	binary.LittleEndian.PutUint32(fp32Buf[4:8], math.Float32bits(2.5))
+
+	// A 1-byte BOOL output followed by a 4-byte aligned FP32 output.
+	// Concatenating into a single buffer would misalign FP32 at offset 1 (failing checkptr under -race).
+	response := &grpc_generated_v2.ModelInferResponse{
+		ModelName:    "mixed_model",
+		ModelVersion: "1",
+		Outputs: []*grpc_generated_v2.ModelInferResponse_InferOutputTensor{
+			{Name: "flag", Datatype: "BOOL", Shape: []int64{1}},
+			{Name: "scores", Datatype: "FP32", Shape: []int64{2}},
+		},
+		RawOutputContents: [][]byte{
+			{1},
+			fp32Buf,
+		},
+	}
+
+	mockResponseWrapper.EXPECT().GetResponse().Return(response).Times(1)
+
+	result, err := NewInferResult(mockResponseWrapper, false)
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+
+	flags, err := result.AsBoolSlice("flag")
+	if err != nil || len(flags) != 1 || !flags[0] {
+		t.Fatalf("AsBoolSlice(flag) = %v, %v; want [true], nil", flags, err)
+	}
+
+	scores, err := result.AsFloat32Slice("scores")
+	if err != nil || len(scores) != 2 || scores[0] != 1.25 || scores[1] != 2.5 {
+		t.Fatalf("AsFloat32Slice(scores) = %v, %v; want [1.25 2.5], nil", scores, err)
+	}
+}
+
+func BenchmarkNewInferResult_MultiOutput(b *testing.B) {
+	raw1 := make([]byte, 32*1024)
+	raw2 := make([]byte, 32*1024)
+	raw3 := make([]byte, 32*1024)
+	response := &grpc_generated_v2.ModelInferResponse{
+		ModelName:    "bench_model",
+		ModelVersion: "1",
+		Outputs: []*grpc_generated_v2.ModelInferResponse_InferOutputTensor{
+			{Name: "out0", Datatype: "FP32", Shape: []int64{8192}},
+			{Name: "out1", Datatype: "FP32", Shape: []int64{8192}},
+			{Name: "out2", Datatype: "FP32", Shape: []int64{8192}},
+		},
+		RawOutputContents: [][]byte{raw1, raw2, raw3},
+	}
+	wrapper := NewResponseWrapper(response)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, err := NewInferResult(wrapper, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, err = res.AsFloat32Slice("out1")
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}

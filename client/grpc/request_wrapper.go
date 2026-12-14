@@ -26,19 +26,7 @@ func NewRequestWrapper(
 	opts *options.InferOptions,
 ) *RequestWrapper {
 	if opts == nil {
-		opts = &options.InferOptions{
-			Headers:                      nil,
-			QueryParams:                  nil,
-			RequestID:                    nil,
-			SequenceID:                   nil,
-			SequenceStart:                nil,
-			SequenceEnd:                  nil,
-			Priority:                     nil,
-			Timeout:                      nil,
-			RequestCompressionAlgorithm:  nil,
-			ResponseCompressionAlgorithm: nil,
-			Parameters:                   nil,
-		}
+		opts = &options.InferOptions{}
 	}
 	return &RequestWrapper{
 		ModelName:    modelName,

@@ -1012,3 +1012,33 @@ func TestInfer_PrepareRequestError(t *testing.T) {
 
 	assert.Error(t, err)
 }
+
+func TestGetModelConfig_NilConfig(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockClient := mocks.NewMockGRPCInferenceServiceClient(ctrl)
+	mockClient.EXPECT().ModelConfig(gomock.Any(), gomock.Any()).Return(&grpc_generated_v2.ModelConfigResponse{Config: nil}, nil)
+
+	c := &client{client: mockClient}
+	cfg, err := c.GetModelConfig(context.Background(), "model1", "1", nil)
+	assert.Error(t, err)
+	assert.Nil(t, cfg)
+}
+
+func TestGetInferenceStatistics_NilInferenceStats(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockClient := mocks.NewMockGRPCInferenceServiceClient(ctrl)
+	mockClient.EXPECT().ModelStatistics(gomock.Any(), gomock.Any()).Return(&grpc_generated_v2.ModelStatisticsResponse{
+		ModelStats: []*grpc_generated_v2.ModelStatistics{
+			{Name: "model1", Version: "1", InferenceStats: nil},
+		},
+	}, nil)
+
+	c := &client{client: mockClient}
+	stats, err := c.GetInferenceStatistics(context.Background(), "model1", "1", nil)
+	assert.NoError(t, err)
+	assert.Len(t, stats.ModelStats, 1)
+}
