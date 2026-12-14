@@ -79,3 +79,17 @@ func TestGetResponse(t *testing.T) {
 
 	assert.Equal(t, mockResponse, wrapper.GetResponse())
 }
+
+func TestGetBodyWithContentLength(t *testing.T) {
+	bodyContent := strings.Repeat("triton-tensor-payload-", 1024)
+	mockResponse := &http.Response{
+		ContentLength: int64(len(bodyContent)),
+		Body:          io.NopCloser(strings.NewReader(bodyContent)),
+	}
+
+	wrapper := NewResponseWrapper(mockResponse)
+	body, err := wrapper.GetBody()
+
+	assert.NoError(t, err)
+	assert.Equal(t, []byte(bodyContent), body)
+}

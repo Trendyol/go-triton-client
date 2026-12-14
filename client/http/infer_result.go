@@ -38,8 +38,12 @@ func NewInferResult(response base.ResponseWrapper, verbose bool) (base.InferResu
 			return nil, err
 		}
 		decompressedData, err = io.ReadAll(reader)
+		closeErr := reader.Close()
 		if err != nil {
 			return nil, err
+		}
+		if closeErr != nil {
+			return nil, closeErr
 		}
 	case "deflate":
 		reader, err := zlib.NewReader(bytes.NewReader(body))
@@ -47,8 +51,12 @@ func NewInferResult(response base.ResponseWrapper, verbose bool) (base.InferResu
 			return nil, err
 		}
 		decompressedData, err = io.ReadAll(reader)
+		closeErr := reader.Close()
 		if err != nil {
 			return nil, err
+		}
+		if closeErr != nil {
+			return nil, closeErr
 		}
 	default:
 		decompressedData = body
@@ -75,6 +83,9 @@ func NewInferResult(response base.ResponseWrapper, verbose bool) (base.InferResu
 	if err != nil {
 		return nil, err
 	}
+	if headerLengthInt < 0 || headerLengthInt > len(decompressedData) {
+		return nil, fmt.Errorf("invalid Inference-Header-Content-Length %d for body size %d", headerLengthInt, len(decompressedData))
+	}
 	content := decompressedData[:headerLengthInt]
 	if verbose {
 		fmt.Println(string(content))
@@ -86,11 +97,14 @@ func NewInferResult(response base.ResponseWrapper, verbose bool) (base.InferResu
 	}
 
 	buffer := decompressedData[headerLengthInt:]
-	outputNameToBufferMap := make(map[string]int)
+	outputNameToBufferMap := make(map[string]int, len(result.Outputs))
 	bufferIndex := 0
 	for _, output := range result.Outputs {
 		thisDataSize, ok := output.GetParameters()["binary_data_size"].(float64)
 		if ok {
+			if thisDataSize < 0 {
+				return nil, fmt.Errorf("invalid negative binary_data_size %v for output %s", thisDataSize, output.GetName())
+			}
 			outputNameToBufferMap[output.GetName()] = bufferIndex
 			bufferIndex += int(thisDataSize)
 		}
@@ -172,9 +186,18 @@ func getAsSlice[T any](name string, inferResult *InferResult, deserializer func(
 	thisDataSize, ok := output.GetParameters()["binary_data_size"].(float64)
 	if ok {
 		hasBinaryData = true
+		if thisDataSize < 0 {
+			return nil, fmt.Errorf("invalid negative binary_data_size %v for output %s", thisDataSize, name)
+		}
 		if thisDataSize != 0 {
-			startIndex := inferResult.OutputNameToBufferMap[name]
+			startIndex, exists := inferResult.OutputNameToBufferMap[name]
+			if !exists {
+				return nil, fmt.Errorf("output %s not found in buffer map", name)
+			}
 			endIndex := startIndex + int(thisDataSize)
+			if startIndex < 0 || endIndex > len(inferResult.Buffer) {
+				return nil, fmt.Errorf("output %s buffer bounds [%d:%d] out of range (buffer len %d)", name, startIndex, endIndex, len(inferResult.Buffer))
+			}
 			dataBuffer := inferResult.Buffer[startIndex:endIndex]
 			slice, err = deserializer(dataBuffer)
 			if err != nil {
