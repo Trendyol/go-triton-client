@@ -299,3 +299,85 @@ func TestValidateDimensionsEmptyEmbeddingVector(t *testing.T) {
 		t.Errorf("Expected embedding vector cannot be empty error, got %v", err)
 	}
 }
+
+func TestMeanPoolingEmptySequence(t *testing.T) {
+	pm := NewPostprocessManager()
+	tokenEmbeddings := [][][]float64{{}}
+	attentionMask := [][]int64{{}}
+
+	_, err := pm.MeanPoolingFloat64Slice3D(tokenEmbeddings, attentionMask)
+	if err == nil {
+		t.Fatal("Expected error for empty sequence, got nil")
+	}
+}
+
+func TestMeanPoolingRaggedEmbeddingSize(t *testing.T) {
+	pm := NewPostprocessManager()
+	tokenEmbeddings := [][][]float64{
+		{
+			{1.0, 2.0, 3.0},
+			{4.0, 5.0},
+		},
+	}
+	attentionMask := [][]int64{
+		{1, 1},
+	}
+
+	_, err := pm.MeanPoolingFloat64Slice3D(tokenEmbeddings, attentionMask)
+	if err == nil || err.Error() != "mismatched embedding size in tokenEmbeddings" {
+		t.Fatalf("Expected mismatched embedding size error, got %v", err)
+	}
+}
+
+func TestMeanPoolingWeightedMask(t *testing.T) {
+	pm := NewPostprocessManager()
+	tokenEmbeddings := [][][]float64{
+		{
+			{1.0, 2.0},
+			{4.0, 5.0},
+		},
+	}
+	attentionMask := [][]int64{
+		{1, 2},
+	}
+	expected := [][]float64{
+		{3.0, 4.0},
+	}
+
+	result, err := pm.MeanPoolingFloat64Slice3D(tokenEmbeddings, attentionMask)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(result, expected) {
+		t.Errorf("Expected %v, got %v", expected, result)
+	}
+}
+
+func BenchmarkMeanPooling32x128x768(b *testing.B) {
+	pm := NewPostprocessManager()
+	batch, seq, dim := 32, 128, 768
+	embeddings := make([][][]float32, batch)
+	mask := make([][]int64, batch)
+	for i := 0; i < batch; i++ {
+		embeddings[i] = make([][]float32, seq)
+		mask[i] = make([]int64, seq)
+		for j := 0; j < seq; j++ {
+			embeddings[i][j] = make([]float32, dim)
+			for k := 0; k < dim; k++ {
+				embeddings[i][j][k] = float32(k) * 0.001
+			}
+			if j < seq/2 {
+				mask[i][j] = 1
+			}
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, err := pm.MeanPoolingFloat32Slice3D(embeddings, mask)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
