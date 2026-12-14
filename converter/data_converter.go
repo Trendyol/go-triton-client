@@ -33,6 +33,10 @@ func serializeNumericSlice[N Numeric](tensor []N) []byte {
 // SerializeTensor converts a supported tensor into a byte slice.
 func SerializeTensor(inputTensor any) ([]byte, error) {
 	switch tensor := inputTensor.(type) {
+	case []int8:
+		return serializeNumericSlice(tensor), nil
+	case []int16:
+		return serializeNumericSlice(tensor), nil
 	case []int32:
 		return serializeNumericSlice(tensor), nil
 	case []int64:
@@ -49,8 +53,29 @@ func SerializeTensor(inputTensor any) ([]byte, error) {
 		return serializeNumericSlice(tensor), nil
 	case []float64:
 		return serializeNumericSlice(tensor), nil
+	case []bool:
+		buf := make([]byte, len(tensor))
+		for i, v := range tensor {
+			if v {
+				buf[i] = 1
+			}
+		}
+		return buf, nil
 	case []byte:
 		return tensor, nil
+	case []string:
+		totalLen := 4 * len(tensor)
+		for _, s := range tensor {
+			totalLen += len(s)
+		}
+		buf := make([]byte, totalLen)
+		offset := 0
+		for _, s := range tensor {
+			binary.LittleEndian.PutUint32(buf[offset:offset+4], uint32(len(s)))
+			offset += 4
+			offset += copy(buf[offset:], s)
+		}
+		return buf, nil
 	}
 
 	var buffer bytes.Buffer
@@ -65,7 +90,7 @@ func serializeTensorToWriter(inputTensor any, w io.Writer) error {
 	switch tensor := inputTensor.(type) {
 	// Grouping cases for fixed-size numeric types allows for a single, efficient write.
 	// binary.Write is optimized to handle slices of these types directly.
-	case []int32, []int64, tensors.Uint8Tensor, []uint16, []uint32, []uint64, []float32, []float64:
+	case []int8, []int16, []int32, []int64, tensors.Uint8Tensor, []uint16, []uint32, []uint64, []float32, []float64:
 		return binary.Write(w, binary.LittleEndian, tensor)
 
 	// The native `int` type can be 32 or 64 bits depending on the architecture.
@@ -132,10 +157,16 @@ func FlattenData(inputTensor any) []any {
 	switch tensor := inputTensor.(type) {
 	case []int:
 		return ToAnySlice(tensor)
+	case []int8:
+		return ToAnySlice(tensor)
+	case []int16:
+		return ToAnySlice(tensor)
 	case []int32:
 		return ToAnySlice(tensor)
 	case []int64:
 		return ToAnySlice(tensor)
+	case tensors.Uint8Tensor:
+		return ToAnySlice([]uint8(tensor))
 	case []uint16:
 		return ToAnySlice(tensor)
 	case []uint32:
@@ -274,20 +305,21 @@ func DeserializeBF16Tensor(encodedTensor []byte) ([]float32, error) {
 
 func DeserializeBytesTensor(encodedTensor []byte) ([]string, error) {
 	var strs []string
-	reader := bytes.NewReader(encodedTensor)
-	for reader.Len() > 0 {
-		var length int32
-		if err := binary.Read(reader, binary.LittleEndian, &length); err != nil {
-			return nil, fmt.Errorf("failed to read string length: %w", err)
+	offset := 0
+	for offset < len(encodedTensor) {
+		if len(encodedTensor)-offset < 4 {
+			return nil, fmt.Errorf("failed to read string length: %w", io.ErrUnexpectedEOF)
 		}
-		if reader.Len() < int(length) {
-			return nil, fmt.Errorf("unexpected end of tensor: string length %d exceeds buffer size %d", length, reader.Len())
+		length := int(int32(binary.LittleEndian.Uint32(encodedTensor[offset : offset+4])))
+		offset += 4
+		if length < 0 {
+			return nil, fmt.Errorf("invalid negative string length: %d", length)
 		}
-		strBytes := make([]byte, length)
-		if _, err := io.ReadFull(reader, strBytes); err != nil {
-			return nil, fmt.Errorf("failed to read string bytes: %w", err)
+		if len(encodedTensor)-offset < length {
+			return nil, fmt.Errorf("unexpected end of tensor: string length %d exceeds buffer size %d", length, len(encodedTensor)-offset)
 		}
-		strs = append(strs, string(strBytes))
+		strs = append(strs, string(encodedTensor[offset:offset+length]))
+		offset += length
 	}
 	return strs, nil
 }
@@ -357,6 +389,9 @@ func Reshape1D[T any](data []T, shape []int64) ([]T, error) {
 	if len(shape) != 1 {
 		return nil, fmt.Errorf("expected 1D shape, got %d dimensions", len(shape))
 	}
+	if shape[0] < 0 {
+		return nil, fmt.Errorf("invalid negative shape dimension: %d", shape[0])
+	}
 	total := int(shape[0])
 	if len(data) != total {
 		return nil, fmt.Errorf("data length mismatch: expected %d, got %d", total, len(data))
@@ -368,6 +403,9 @@ func Reshape1D[T any](data []T, shape []int64) ([]T, error) {
 func Reshape2D[T any](data []T, shape []int64) ([][]T, error) {
 	if len(shape) != 2 {
 		return nil, fmt.Errorf("expected 2D shape, got %d dimensions", len(shape))
+	}
+	if shape[0] < 0 || shape[1] < 0 {
+		return nil, fmt.Errorf("invalid negative shape dimensions: %v", shape)
 	}
 	rows := int(shape[0])
 	cols := int(shape[1])
@@ -385,6 +423,9 @@ func Reshape2D[T any](data []T, shape []int64) ([][]T, error) {
 func Reshape3D[T any](data []T, shape []int64) ([][][]T, error) {
 	if len(shape) != 3 {
 		return nil, fmt.Errorf("expected 3D shape, got %d dimensions", len(shape))
+	}
+	if shape[0] < 0 || shape[1] < 0 || shape[2] < 0 {
+		return nil, fmt.Errorf("invalid negative shape dimensions: %v", shape)
 	}
 	d0, d1, d2 := int(shape[0]), int(shape[1]), int(shape[2])
 	if len(data) != d0*d1*d2 {

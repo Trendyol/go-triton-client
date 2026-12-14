@@ -120,6 +120,7 @@ func TestGetDatatype(t *testing.T) {
 		input    any
 		expected string
 	}{
+		{[]int{1, 2}, "INT64"},
 		{[]int8{1, 2}, "INT8"},
 		{[]int16{int16(1), int16(1)}, "INT16"},
 		{[]int32{1, 2}, "INT32"},
@@ -158,4 +159,48 @@ func TestBaseInferInput_SetDatatype(t *testing.T) {
 	if input.GetDatatype() != "FP32" {
 		t.Errorf("Expected Datatype 'FP32', got %s", input.GetDatatype())
 	}
+}
+
+func TestBaseInferInput_SetData_NilParameters(t *testing.T) {
+	input := &BaseInferInput{
+		Datatype: "INT32",
+	}
+	err := input.SetData([]int32{1, 2, 3}, true)
+	assert.NoError(t, err)
+	assert.Equal(t, 12, input.Parameters["binary_data_size"])
+}
+
+func TestBaseInferInput_SetData_IntAndSmallInts(t *testing.T) {
+	t.Run("[]int as INT64 binary", func(t *testing.T) {
+		input := &BaseInferInput{Datatype: "INT64"}
+		err := input.SetData([]int{1, 2}, true)
+		assert.NoError(t, err)
+		assert.Len(t, input.RawData, 16)
+	})
+	t.Run("[]int8 as INT8 binary and non-binary", func(t *testing.T) {
+		input := &BaseInferInput{Datatype: "INT8"}
+		err := input.SetData([]int8{-1, 2}, true)
+		assert.NoError(t, err)
+		assert.Equal(t, []byte{0xff, 0x02}, input.RawData)
+
+		err = input.SetData([]int8{-1, 2}, false)
+		assert.NoError(t, err)
+		assert.Equal(t, []any{int8(-1), int8(2)}, input.Data)
+	})
+	t.Run("[]int16 as INT16 binary and non-binary", func(t *testing.T) {
+		input := &BaseInferInput{Datatype: "INT16"}
+		err := input.SetData([]int16{1, 2}, true)
+		assert.NoError(t, err)
+		assert.Equal(t, []byte{1, 0, 2, 0}, input.RawData)
+
+		err = input.SetData([]int16{1, 2}, false)
+		assert.NoError(t, err)
+		assert.Equal(t, []any{int16(1), int16(2)}, input.Data)
+	})
+	t.Run("Uint8Tensor non-binary", func(t *testing.T) {
+		input := &BaseInferInput{Datatype: "UINT8"}
+		err := input.SetData(tensors.Uint8Tensor{1, 2}, false)
+		assert.NoError(t, err)
+		assert.Equal(t, []any{uint8(1), uint8(2)}, input.Data)
+	})
 }
