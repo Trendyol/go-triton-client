@@ -548,3 +548,41 @@ func TestNewInferResult_InvalidHeaderLength(t *testing.T) {
 		t.Error("Expected error, got nil")
 	}
 }
+
+func TestNewInferResult_HeaderLengthOutOfBounds(t *testing.T) {
+	for _, headerLen := range []string{"-1", "9999"} {
+		t.Run("headerLen="+headerLen, func(t *testing.T) {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
+			mockResponseWrapper := mocks.NewMockResponseWrapper(mockController)
+			mockResponseWrapper.EXPECT().GetHeader("Inference-Header-Content-Length").Return(headerLen)
+			mockResponseWrapper.EXPECT().GetHeader("Content-Encoding").Return("")
+			mockResponseWrapper.EXPECT().GetBody().Return([]byte("{}"), nil)
+
+			_, err := NewInferResult(mockResponseWrapper, false)
+			if err == nil {
+				t.Errorf("Expected error for out-of-bounds header length %s, got nil", headerLen)
+			}
+		})
+	}
+}
+
+func TestInferResult_BinaryDataSizeOutOfBounds(t *testing.T) {
+	jsonHeader := `{"model_name":"m","model_version":"1","outputs":[{"name":"out0","datatype":"FP32","shape":[4],"parameters":{"binary_data_size":16}}]}`
+	body := append([]byte(jsonHeader), []byte{1, 2, 3, 4}...) // only 4 bytes instead of 16
+
+	mockController := gomock.NewController(t)
+	defer mockController.Finish()
+	mockResponseWrapper := mocks.NewMockResponseWrapper(mockController)
+	mockResponseWrapper.EXPECT().GetHeader("Inference-Header-Content-Length").Return(strconv.Itoa(len(jsonHeader)))
+	mockResponseWrapper.EXPECT().GetHeader("Content-Encoding").Return("")
+	mockResponseWrapper.EXPECT().GetBody().Return(body, nil)
+
+	res, err := NewInferResult(mockResponseWrapper, false)
+	if err != nil {
+		t.Fatalf("Unexpected error constructing result: %v", err)
+	}
+	if _, err := res.AsFloat32Slice("out0"); err == nil {
+		t.Fatal("Expected bounds error from AsFloat32Slice, got nil")
+	}
+}
