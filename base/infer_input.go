@@ -95,6 +95,9 @@ func (input *BaseInferInput) SetData(inputTensor any, binaryData bool) error {
 			return err
 		}
 		input.RawData = rawData
+		if input.Parameters == nil {
+			input.Parameters = make(map[string]any)
+		}
 		input.Parameters["binary_data_size"] = len(rawData)
 	}
 
@@ -104,6 +107,8 @@ func (input *BaseInferInput) SetData(inputTensor any, binaryData bool) error {
 // GetDatatype determines the data type of the input tensor based on its Go type.
 func GetDatatype(inputTensor any) string {
 	switch inputTensor.(type) {
+	case []int:
+		return "INT64"
 	case []int8:
 		return "INT8"
 	case []int16:
