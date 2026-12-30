@@ -15,6 +15,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -2329,5 +2330,74 @@ func TestGetInferenceStatistics_InvalidJSON(t *testing.T) {
 	_, err := c.GetInferenceStatistics(context.Background(), modelName, "", options)
 	if err == nil {
 		t.Errorf("Expected error due to invalid JSON")
+	}
+}
+
+func TestClient_NilOptions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		switch r.URL.Path {
+		case "/v2":
+			_, _ = w.Write([]byte(`{"name":"triton","version":"2.0","extensions":[]}`))
+		case "/v2/repository/index":
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer server.Close()
+
+	host := strings.TrimPrefix(server.URL, "http://")
+	c, err := NewClient(host, false, 5, 5, false, false, nil, nil)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	live, err := c.IsServerLive(context.Background(), nil)
+	if err != nil || !live {
+		t.Fatalf("IsServerLive with nil options: got (%v, %v), want (true, nil)", live, err)
+	}
+
+	meta, err := c.GetServerMetadata(context.Background(), nil)
+	if err != nil || meta.Name != "triton" {
+		t.Fatalf("GetServerMetadata with nil options: got (%v, %v)", meta, err)
+	}
+
+	idx, err := c.GetModelRepositoryIndex(context.Background(), nil)
+	if err != nil || idx == nil {
+		t.Fatalf("GetModelRepositoryIndex with nil options: got (%v, %v)", idx, err)
+	}
+}
+
+func TestClient_ContextPropagation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	host := strings.TrimPrefix(server.URL, "http://")
+	c, err := NewClient(host, false, 5, 5, false, false, nil, nil)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := c.IsServerLive(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Expected context.Canceled from IsServerLive, got %v", err)
+	}
+
+	if _, err := c.Infer(ctx, "test_model", "", nil, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Expected context.Canceled from Infer, got %v", err)
+	}
+}
+
+func TestNewClient_FractionalTimeout(t *testing.T) {
+	c, err := NewClient("localhost:8000", false, 0.5, 0.25, false, false, nil, nil)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	httpCli := c.(*client)
+	if httpCli.networkTimeout != 0.25 {
+		t.Errorf("Expected networkTimeout 0.25, got %v", httpCli.networkTimeout)
 	}
 }

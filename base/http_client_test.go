@@ -2,6 +2,7 @@ package base
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"io/ioutil"
@@ -313,4 +314,25 @@ type roundTripFunc func(req *http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestHttpClient_ContextCancellation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := NewHttpClient(5000, true, nil).(ContextHttpClient)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := client.GetWithContext(ctx, server.URL, "test", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Expected context.Canceled from GetWithContext, got %v", err)
+	}
+	if _, err := client.PostWithContext(ctx, server.URL, "test", "body", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Expected context.Canceled from PostWithContext, got %v", err)
+	}
+	if _, err := client.PostWithBytesContext(ctx, server.URL, "test", []byte("body"), nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("Expected context.Canceled from PostWithBytesContext, got %v", err)
+	}
 }

@@ -2,9 +2,11 @@ package base
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -21,24 +23,41 @@ type HttpClient interface {
 	Do(request *http.Request) (*http.Response, error)
 }
 
+// ContextHttpClient is an optional extension of HttpClient that supports context propagation.
+type ContextHttpClient interface {
+	HttpClient
+	GetWithContext(ctx context.Context, baseURL, requestURI string, headers map[string]string, queryParams map[string]string) (*http.Response, error)
+	PostWithContext(ctx context.Context, baseURL, requestURI string, requestBody string, headers map[string]string, queryParams map[string]string) (*http.Response, error)
+	PostWithBytesContext(ctx context.Context, baseURL, requestURI string, requestBody []byte, headers, queryParams map[string]string) (*http.Response, error)
+}
+
 type httpClient struct {
 	client *http.Client
 }
 
 func NewHttpClient(connectionTimeout float64, insecure bool, client *http.Client) HttpClient {
 	if client == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: insecure}
+		transport.MaxIdleConns = 100
+		transport.MaxIdleConnsPerHost = 100
 		client = &http.Client{
-			Timeout: time.Duration(connectionTimeout) * time.Millisecond,
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure},
-			},
+			Timeout:   time.Duration(connectionTimeout * float64(time.Millisecond)),
+			Transport: transport,
 		}
 	}
 	return &httpClient{client: client}
 }
 
 func (h *httpClient) Get(baseURL, requestURI string, headers map[string]string, queryParams map[string]string) (*http.Response, error) {
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/%s", baseURL, requestURI), nil)
+	return h.GetWithContext(context.Background(), baseURL, requestURI, headers, queryParams)
+}
+
+func (h *httpClient) GetWithContext(ctx context.Context, baseURL, requestURI string, headers map[string]string, queryParams map[string]string) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/%s", baseURL, requestURI), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -46,16 +65,18 @@ func (h *httpClient) Get(baseURL, requestURI string, headers map[string]string, 
 	h.addHeaders(req, headers)
 	h.addQueryParameters(req, queryParams)
 
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-
-	return resp, nil
+	return h.client.Do(req)
 }
 
 func (h *httpClient) Post(baseURL, requestURI string, requestBody string, headers map[string]string, queryParams map[string]string) (*http.Response, error) {
-	req, err := http.NewRequest("POST", fmt.Sprintf("%s/%s", baseURL, requestURI), bytes.NewBufferString(requestBody))
+	return h.PostWithContext(context.Background(), baseURL, requestURI, requestBody, headers, queryParams)
+}
+
+func (h *httpClient) PostWithContext(ctx context.Context, baseURL, requestURI string, requestBody string, headers map[string]string, queryParams map[string]string) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/%s", baseURL, requestURI), strings.NewReader(requestBody))
 	if err != nil {
 		return nil, err
 	}
@@ -63,16 +84,18 @@ func (h *httpClient) Post(baseURL, requestURI string, requestBody string, header
 	h.addHeaders(req, headers)
 	h.addQueryParameters(req, queryParams)
 
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-
-	return resp, nil
+	return h.client.Do(req)
 }
 
 func (h *httpClient) PostWithBytes(baseURL, requestURI string, requestBody []byte, headers, queryParams map[string]string) (*http.Response, error) {
-	req, err := http.NewRequest("POST", fmt.Sprintf("%s/%s", baseURL, requestURI), bytes.NewBuffer(requestBody))
+	return h.PostWithBytesContext(context.Background(), baseURL, requestURI, requestBody, headers, queryParams)
+}
+
+func (h *httpClient) PostWithBytesContext(ctx context.Context, baseURL, requestURI string, requestBody []byte, headers, queryParams map[string]string) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/%s", baseURL, requestURI), bytes.NewReader(requestBody))
 	if err != nil {
 		return nil, err
 	}
@@ -80,12 +103,7 @@ func (h *httpClient) PostWithBytes(baseURL, requestURI string, requestBody []byt
 	h.addHeaders(req, headers)
 	h.addQueryParameters(req, queryParams)
 
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-
-	return resp, nil
+	return h.client.Do(req)
 }
 
 func (h *httpClient) Do(request *http.Request) (*http.Response, error) {
@@ -101,6 +119,9 @@ func (h *httpClient) addHeaders(req *http.Request, headers map[string]string) {
 
 // addQueryParameters adds the provided query parameters to the given HTTP request.
 func (h *httpClient) addQueryParameters(req *http.Request, queryParams map[string]string) {
+	if len(queryParams) == 0 {
+		return
+	}
 	q := req.URL.Query()
 	for key, value := range queryParams {
 		q.Add(key, value)

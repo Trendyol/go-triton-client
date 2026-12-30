@@ -1,10 +1,13 @@
 package http
 
 import (
+	"bytes"
 	"github.com/Trendyol/go-triton-client/base"
 	"io"
 	"net/http"
 )
+
+const maxPreallocContentLength = 256 << 20 // 256 MiB cap for Content-Length preallocation
 
 // ResponseWrapper wraps an HTTP response to implement the UnifiedResponse interface,
 // providing methods to retrieve headers and body content from the HTTP response.
@@ -27,6 +30,13 @@ func (h *ResponseWrapper) GetHeader(key string) string {
 // GetBody reads and returns the entire body of the HTTP response as a byte slice.
 // It returns an error if reading the body fails.
 func (h *ResponseWrapper) GetBody() ([]byte, error) {
+	if h.Response.ContentLength > 0 && h.Response.ContentLength <= maxPreallocContentLength {
+		buf := bytes.NewBuffer(make([]byte, 0, int(h.Response.ContentLength)))
+		if _, err := buf.ReadFrom(h.Response.Body); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
 	return io.ReadAll(h.Response.Body)
 }
 

@@ -1,9 +1,12 @@
 package http
 
 import (
+	"compress/gzip"
+	"compress/zlib"
 	"encoding/json"
 	"github.com/Trendyol/go-triton-client/base"
 	"github.com/Trendyol/go-triton-client/options"
+	"io"
 	"net/http"
 	"reflect"
 	"testing"
@@ -658,5 +661,94 @@ func TestPrepareHeaders_DeflateCompression(t *testing.T) {
 	headers := wrapper.prepareHeaders(&jsonSize)
 	if headers["Content-Encoding"] != "deflate" {
 		t.Errorf("Expected Content-Encoding 'deflate', got %s", headers["Content-Encoding"])
+	}
+}
+
+func TestPrepareRequest_CompressesBody(t *testing.T) {
+	for _, alg := range []string{"gzip", "deflate"} {
+		t.Run(alg, func(t *testing.T) {
+			algCopy := alg
+			input := NewInferInput("input0", "INT32", []int64{2}, nil)
+			if err := input.SetData([]int32{1, 2}, true); err != nil {
+				t.Fatalf("SetData failed: %v", err)
+			}
+			wrapper := NewRequestWrapper(
+				"http://localhost:8000",
+				"test_model",
+				"1",
+				[]base.InferInput{input},
+				nil,
+				&options.InferOptions{
+					RequestCompressionAlgorithm: &algCopy,
+				},
+			)
+			expectedRaw, _, err := wrapper.getInferenceRequest()
+			if err != nil {
+				t.Fatalf("getInferenceRequest failed: %v", err)
+			}
+
+			req, err := wrapper.PrepareRequest()
+			if err != nil {
+				t.Fatalf("PrepareRequest failed: %v", err)
+			}
+			defer req.Body.Close()
+
+			if req.Header.Get("Content-Encoding") != alg {
+				t.Fatalf("Expected Content-Encoding %q, got %q", alg, req.Header.Get("Content-Encoding"))
+			}
+
+			var reader io.ReadCloser
+			if alg == "gzip" {
+				reader, err = gzip.NewReader(req.Body)
+			} else {
+				reader, err = zlib.NewReader(req.Body)
+			}
+			if err != nil {
+				t.Fatalf("Failed to open %s reader on request body: %v", alg, err)
+			}
+			defer reader.Close()
+
+			decompressed, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("Failed to decompress request body: %v", err)
+			}
+			if !reflect.DeepEqual(decompressed, expectedRaw) {
+				t.Errorf("Decompressed body does not match original payload")
+			}
+		})
+	}
+}
+
+func TestPrepareRequest_CustomHeadersQueryParamsAndEscaping(t *testing.T) {
+	wrapper := NewRequestWrapper(
+		"http://localhost:8000",
+		"my model",
+		"v 1",
+		[]base.InferInput{},
+		[]base.InferOutput{},
+		&options.InferOptions{
+			Headers: map[string]string{
+				"X-Custom-Header": "custom-val",
+			},
+			QueryParams: map[string]string{
+				"foo": "bar",
+			},
+		},
+	)
+
+	req, err := wrapper.PrepareRequest()
+	if err != nil {
+		t.Fatalf("PrepareRequest failed: %v", err)
+	}
+
+	if req.Header.Get("X-Custom-Header") != "custom-val" {
+		t.Errorf("Expected X-Custom-Header 'custom-val', got %q", req.Header.Get("X-Custom-Header"))
+	}
+	if req.URL.Query().Get("foo") != "bar" {
+		t.Errorf("Expected query param foo=bar, got %q", req.URL.Query().Get("foo"))
+	}
+	expectedPath := "/v2/models/my%20model/versions/v%201/infer"
+	if req.URL.EscapedPath() != expectedPath {
+		t.Errorf("Expected escaped path %q, got %q", expectedPath, req.URL.EscapedPath())
 	}
 }

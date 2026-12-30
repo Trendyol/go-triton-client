@@ -2,11 +2,15 @@ package http
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"encoding/json"
 	"fmt"
 	"github.com/Trendyol/go-triton-client/base"
 	"github.com/Trendyol/go-triton-client/options"
 	"net/http"
+	"net/url"
+	"strconv"
 )
 
 // RequestWrapper is a struct that encapsulates all necessary data to create and manage an HTTP request for a model inference.
@@ -29,19 +33,7 @@ func NewRequestWrapper(
 	opts *options.InferOptions,
 ) *RequestWrapper {
 	if opts == nil {
-		opts = &options.InferOptions{
-			Headers:                      nil,
-			QueryParams:                  nil,
-			RequestID:                    nil,
-			SequenceID:                   nil,
-			SequenceStart:                nil,
-			SequenceEnd:                  nil,
-			Priority:                     nil,
-			Timeout:                      nil,
-			RequestCompressionAlgorithm:  nil,
-			ResponseCompressionAlgorithm: nil,
-			Parameters:                   nil,
-		}
+		opts = &options.InferOptions{}
 	}
 
 	return &RequestWrapper{
@@ -64,21 +56,68 @@ func (w *RequestWrapper) PrepareRequest() (*http.Request, error) {
 
 	headers := w.prepareHeaders(jsonSize)
 
-	requestURI := fmt.Sprintf("%s/v2/models/%s/infer", w.BaseURL, w.ModelName)
-	if w.ModelVersion != "" {
-		requestURI = fmt.Sprintf("%s/v2/models/%s/versions/%s/infer", w.BaseURL, w.ModelName, w.ModelVersion)
+	if encoding, ok := headers["Content-Encoding"]; ok {
+		requestBody, err = compressBody(requestBody, encoding)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	req, err := http.NewRequest("POST", requestURI, bytes.NewBuffer(requestBody))
+	escapedModelName := url.PathEscape(w.ModelName)
+	requestURI := fmt.Sprintf("%s/v2/models/%s/infer", w.BaseURL, escapedModelName)
+	if w.ModelVersion != "" {
+		requestURI = fmt.Sprintf("%s/v2/models/%s/versions/%s/infer", w.BaseURL, escapedModelName, url.PathEscape(w.ModelVersion))
+	}
+
+	req, err := http.NewRequest(http.MethodPost, requestURI, bytes.NewReader(requestBody))
 	if err != nil {
 		return nil, err
 	}
 
+	for key, value := range w.Options.Headers {
+		req.Header.Set(key, value)
+	}
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
 
+	if len(w.Options.QueryParams) > 0 {
+		q := req.URL.Query()
+		for key, value := range w.Options.QueryParams {
+			q.Add(key, value)
+		}
+		req.URL.RawQuery = q.Encode()
+	}
+
 	return req, nil
+}
+
+func compressBody(data []byte, algorithm string) ([]byte, error) {
+	var buf bytes.Buffer
+	switch algorithm {
+	case "gzip":
+		gw := gzip.NewWriter(&buf)
+		if _, err := gw.Write(data); err != nil {
+			_ = gw.Close()
+			return nil, err
+		}
+		if err := gw.Close(); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	case "deflate":
+		zw := zlib.NewWriter(&buf)
+		if _, err := zw.Write(data); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if err := zw.Close(); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	default:
+		return data, nil
+	}
 }
 
 // getInferenceRequest constructs the inference request payload, serializes it to JSON,
@@ -117,18 +156,24 @@ func (w *RequestWrapper) getInferenceRequest() ([]byte, *int, error) {
 	}
 	jsonSize := len(requestJSON)
 
+	totalRawLen := 0
+	for _, inputTensor := range w.Inputs {
+		totalRawLen += len(inputTensor.GetRawData())
+	}
+	if totalRawLen == 0 {
+		return requestJSON, nil, nil
+	}
+
 	var requestBody bytes.Buffer
+	requestBody.Grow(jsonSize + totalRawLen)
 	requestBody.Write(requestJSON)
 
 	for _, inputTensor := range w.Inputs {
-		if rawData := inputTensor.GetRawData(); rawData != nil {
+		if rawData := inputTensor.GetRawData(); len(rawData) > 0 {
 			requestBody.Write(rawData)
 		}
 	}
 
-	if requestBody.Len() == jsonSize {
-		return requestBody.Bytes(), nil, nil
-	}
 	return requestBody.Bytes(), &jsonSize, nil
 }
 
@@ -150,7 +195,7 @@ func (w *RequestWrapper) prepareHeaders(jsonSize *int) map[string]string {
 	}
 
 	if jsonSize != nil {
-		headers["Inference-Header-Content-Length"] = fmt.Sprintf("%d", *jsonSize)
+		headers["Inference-Header-Content-Length"] = strconv.Itoa(*jsonSize)
 	}
 
 	return headers
