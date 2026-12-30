@@ -34,15 +34,35 @@ func NewPostprocessManager() PostprocessManager {
 func (pm *postprocessManager) Float64ToFloat32Slice3D(input [][][]float64) [][][]float32 {
 	xLen := len(input)
 	output := make([][][]float32, xLen)
+	if xLen == 0 {
+		return output
+	}
+
+	totalMid := 0
+	totalElems := 0
+	for i := range input {
+		totalMid += len(input[i])
+		for j := range input[i] {
+			totalElems += len(input[i][j])
+		}
+	}
+
+	mid := make([][]float32, totalMid)
+	flat := make([]float32, totalElems)
+	midOffset := 0
+	flatOffset := 0
 	for i := range input {
 		yLen := len(input[i])
-		output[i] = make([][]float32, yLen)
+		output[i] = mid[midOffset : midOffset+yLen : midOffset+yLen]
+		midOffset += yLen
 		for j := range input[i] {
 			zLen := len(input[i][j])
-			output[i][j] = make([]float32, zLen)
-			for k := range input[i][j] {
-				output[i][j][k] = float32(input[i][j][k])
+			row := flat[flatOffset : flatOffset+zLen : flatOffset+zLen]
+			flatOffset += zLen
+			for k, v := range input[i][j] {
+				row[k] = float32(v)
 			}
+			output[i][j] = row
 		}
 	}
 	return output
@@ -52,12 +72,25 @@ func (pm *postprocessManager) Float64ToFloat32Slice3D(input [][][]float64) [][][
 func (pm *postprocessManager) Float64ToFloat32Slice2D(input [][]float64) [][]float32 {
 	xLen := len(input)
 	output := make([][]float32, xLen)
+	if xLen == 0 {
+		return output
+	}
+
+	totalElems := 0
+	for i := range input {
+		totalElems += len(input[i])
+	}
+
+	flat := make([]float32, totalElems)
+	offset := 0
 	for i := range input {
 		yLen := len(input[i])
-		output[i] = make([]float32, yLen)
-		for j := range input[i] {
-			output[i][j] = float32(input[i][j])
+		row := flat[offset : offset+yLen : offset+yLen]
+		offset += yLen
+		for j, v := range input[i] {
+			row[j] = float32(v)
 		}
+		output[i] = row
 	}
 	return output
 }
@@ -80,40 +113,53 @@ func performMeanPooling[T float32 | float64](tokenEmbeddings [][][]T, attentionM
 
 	batchSize := len(tokenEmbeddings)
 	sequenceLength := len(tokenEmbeddings[0])
-	embeddingSize := len(tokenEmbeddings[0][0])
 
 	if err := validateDimensions(tokenEmbeddings, attentionMask, batchSize, sequenceLength); err != nil {
 		return nil, err
 	}
 
-	sumEmbeddings := make([][]T, batchSize)
-	sumMask := make([]T, batchSize)
-	for i := 0; i < batchSize; i++ {
-		sumEmbeddings[i] = make([]T, embeddingSize)
-	}
+	embeddingSize := len(tokenEmbeddings[0][0])
+
+	// Allocate output in a single contiguous backing slice and divide in-place.
+	flat := make([]T, batchSize*embeddingSize)
+	meanEmbeddings := make([][]T, batchSize)
+	epsilon := T(1e-9)
 
 	for i := 0; i < batchSize; i++ {
+		out := flat[i*embeddingSize : (i+1)*embeddingSize : (i+1)*embeddingSize]
+		meanEmbeddings[i] = out
+
+		var sumMask T
+		batchEmbeddings := tokenEmbeddings[i]
+		batchMask := attentionMask[i]
+
 		for j := 0; j < sequenceLength; j++ {
-			maskValue := T(attentionMask[i][j])
-			sumMask[i] += maskValue
-			for k := 0; k < embeddingSize; k++ {
-				sumEmbeddings[i][k] += tokenEmbeddings[i][j][k] * maskValue
+			mask := batchMask[j]
+			if mask == 0 {
+				continue
+			}
+			vec := batchEmbeddings[j]
+			if mask == 1 {
+				sumMask += 1
+				for k, v := range vec {
+					out[k] += v
+				}
+			} else {
+				maskValue := T(mask)
+				sumMask += maskValue
+				for k, v := range vec {
+					out[k] += v * maskValue
+				}
 			}
 		}
-	}
 
-	epsilon := T(1e-9)
-	for i := 0; i < batchSize; i++ {
-		if sumMask[i] < epsilon {
-			sumMask[i] = epsilon
+		if sumMask < epsilon {
+			sumMask = epsilon
 		}
-	}
-
-	meanEmbeddings := make([][]T, batchSize)
-	for i := 0; i < batchSize; i++ {
-		meanEmbeddings[i] = make([]T, embeddingSize)
-		for k := 0; k < embeddingSize; k++ {
-			meanEmbeddings[i][k] = sumEmbeddings[i][k] / sumMask[i]
+		if sumMask != 1 {
+			for k := range out {
+				out[k] /= sumMask
+			}
 		}
 	}
 
@@ -125,6 +171,10 @@ func validateDimensions[T float32 | float64](tokenEmbeddings [][][]T, attentionM
 	if len(attentionMask) != batchSize {
 		return errors.New("mismatched batch size between tokenEmbeddings and attentionMask")
 	}
+	if sequenceLength == 0 {
+		return errors.New("empty sequence in tokenEmbeddings")
+	}
+	embeddingSize := len(tokenEmbeddings[0][0])
 	for i := 0; i < batchSize; i++ {
 		if len(tokenEmbeddings[i]) != sequenceLength {
 			return errors.New("mismatched sequence length in tokenEmbeddings")
@@ -135,6 +185,9 @@ func validateDimensions[T float32 | float64](tokenEmbeddings [][][]T, attentionM
 		for j := 0; j < sequenceLength; j++ {
 			if len(tokenEmbeddings[i][j]) == 0 {
 				return errors.New("embedding vector cannot be empty")
+			}
+			if len(tokenEmbeddings[i][j]) != embeddingSize {
+				return errors.New("mismatched embedding size in tokenEmbeddings")
 			}
 		}
 	}
