@@ -48,77 +48,29 @@ func (input *InferInput) GetTensor() any {
 
 	switch input.Datatype {
 	case "UINT8":
-		var val []uint32
-		val, err = processField[uint8, []uint32](input.Data, uInt8SliceToUint32Slice)
-		if err == nil {
-			contents.UintContents = val
-		}
+		contents.UintContents, err = convertAndWidenSlice[uint8, uint32](input.Data)
 	case "UINT16":
-		var val []uint32
-		val, err = processField[uint16, []uint32](input.Data, uInt16SliceToUint32Slice)
-		if err == nil {
-			contents.UintContents = val
-		}
+		contents.UintContents, err = convertAndWidenSlice[uint16, uint32](input.Data)
 	case "UINT32":
-		var val []uint32
-		val, err = processField[uint32, []uint32](input.Data, identity[[]uint32])
-		if err == nil {
-			contents.UintContents = val
-		}
+		contents.UintContents, err = convertSlice[uint32](input.Data)
 	case "UINT64":
-		var val []uint64
-		val, err = processField[uint64, []uint64](input.Data, identity[[]uint64])
-		if err == nil {
-			contents.Uint64Contents = val
-		}
+		contents.Uint64Contents, err = convertSlice[uint64](input.Data)
 	case "INT8":
-		var val []int32
-		val, err = processField[int8, []int32](input.Data, int8SliceToInt32Slice)
-		if err == nil {
-			contents.IntContents = val
-		}
+		contents.IntContents, err = convertAndWidenSlice[int8, int32](input.Data)
 	case "INT16":
-		var val []int32
-		val, err = processField[int16, []int32](input.Data, int16SliceToInt32Slice)
-		if err == nil {
-			contents.IntContents = val
-		}
+		contents.IntContents, err = convertAndWidenSlice[int16, int32](input.Data)
 	case "INT32":
-		var val []int32
-		val, err = processField[int32, []int32](input.Data, identity[[]int32])
-		if err == nil {
-			contents.IntContents = val
-		}
+		contents.IntContents, err = convertSlice[int32](input.Data)
 	case "INT64":
-		var val []int64
-		val, err = processField[int64, []int64](input.Data, identity[[]int64])
-		if err == nil {
-			contents.Int64Contents = val
-		}
+		contents.Int64Contents, err = convertSlice[int64](input.Data)
 	case "FP32":
-		var val []float32
-		val, err = processField[float32, []float32](input.Data, identity[[]float32])
-		if err == nil {
-			contents.Fp32Contents = val
-		}
+		contents.Fp32Contents, err = convertSlice[float32](input.Data)
 	case "FP64":
-		var val []float64
-		val, err = processField[float64, []float64](input.Data, identity[[]float64])
-		if err == nil {
-			contents.Fp64Contents = val
-		}
+		contents.Fp64Contents, err = convertSlice[float64](input.Data)
 	case "BOOL":
-		var val []bool
-		val, err = processField[bool, []bool](input.Data, identity[[]bool])
-		if err == nil {
-			contents.BoolContents = val
-		}
+		contents.BoolContents, err = convertSlice[bool](input.Data)
 	case "BYTES":
-		var strSlice []string
-		strSlice, err = convertSlice[string](input.Data)
-		if err == nil {
-			contents.BytesContents = stringsToByteSlices(strSlice)
-		}
+		contents.BytesContents, err = convertBytesSlice(input.Data)
 	default:
 		contents = nil
 		log.Printf("unsupported datatype: %s", input.Datatype)
@@ -133,65 +85,33 @@ func (input *InferInput) GetTensor() any {
 	return inputTensor
 }
 
-// int8SliceToInt32Slice converts a slice of int8 values to a slice of int32 values.
-func int8SliceToInt32Slice(data []int8) []int32 {
-	result := make([]int32, len(data))
+// convertAndWidenSlice converts a slice of []any holding From elements directly into []To in a single pass.
+func convertAndWidenSlice[From ~int8 | ~int16 | ~uint8 | ~uint16, To ~int32 | ~uint32](data []any) ([]To, error) {
+	result := make([]To, len(data))
 	for i, v := range data {
-		result[i] = int32(v)
+		converted, ok := v.(From)
+		if !ok {
+			return nil, fmt.Errorf("cannot convert element at index %d: %T cannot be converted to target type", i, v)
+		}
+		result[i] = To(converted)
 	}
-	return result
+	return result, nil
 }
 
-// int16SliceToInt32Slice converts a slice of int16 values to a slice of int32 values.
-func int16SliceToInt32Slice(data []int16) []int32 {
-	result := make([]int32, len(data))
+// convertBytesSlice converts a slice of []any holding string or []byte elements into [][]byte in a single pass.
+func convertBytesSlice(data []any) ([][]byte, error) {
+	result := make([][]byte, len(data))
 	for i, v := range data {
-		result[i] = int32(v)
+		switch val := v.(type) {
+		case string:
+			result[i] = []byte(val)
+		case []byte:
+			result[i] = val
+		default:
+			return nil, fmt.Errorf("cannot convert element at index %d: %T cannot be converted to target type", i, v)
+		}
 	}
-	return result
-}
-
-// uInt8SliceToInt32Slice converts a slice of int8 values to a slice of int32 values.
-func uInt8SliceToUint32Slice(data []uint8) []uint32 {
-	result := make([]uint32, len(data))
-	for i, v := range data {
-		result[i] = uint32(v)
-	}
-	return result
-}
-
-// uInt16SliceToInt32Slice converts a slice of int16 values to a slice of int32 values.
-func uInt16SliceToUint32Slice(data []uint16) []uint32 {
-	result := make([]uint32, len(data))
-	for i, v := range data {
-		result[i] = uint32(v)
-	}
-	return result
-}
-
-// stringsToByteSlices converts a slice of string values to a slice of []byte values.
-func stringsToByteSlices(texts []string) [][]byte {
-	result := make([][]byte, len(texts))
-	for i, s := range texts {
-		result[i] = []byte(s)
-	}
-	return result
-}
-
-// processField converts input.Data (of type []any) into a typed slice using convertSlice,
-// then applies the provided conversion function (conv) and returns the result.
-func processField[T any, U any](data []any, conv func([]T) U) (U, error) {
-	slice, err := convertSlice[T](data)
-	if err != nil {
-		var zero U
-		return zero, err
-	}
-	return conv(slice), nil
-}
-
-// identity is a helper generic function that returns its input unchanged.
-func identity[T any](v T) T {
-	return v
+	return result, nil
 }
 
 // convertSlice converts a slice of type []any to []T. It returns an error if any element

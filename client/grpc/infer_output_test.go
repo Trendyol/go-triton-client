@@ -91,3 +91,37 @@ func TestInferOutput_GetTensor_UnsupportedParameterType(t *testing.T) {
 		t.Errorf("Expected output %q, got %q", expectedOutput, string(out))
 	}
 }
+
+func TestInferOutput_GetTensor_AllSupportedParameterTypes(t *testing.T) {
+	output := NewInferOutput("output0", map[string]any{
+		"bool_param":   true,
+		"int_param":    1,
+		"int64_param":  int64(2),
+		"uint64_param": uint64(3),
+		"double_param": 4.5,
+		"string_param": "abc",
+		"binary_data":  true,
+	})
+	tensor := output.GetTensor().(*grpc_generated_v2.ModelInferRequest_InferRequestedOutputTensor)
+	if len(tensor.Parameters) != 6 {
+		t.Fatalf("Expected 6 parameters, got %d", len(tensor.Parameters))
+	}
+	if !tensor.Parameters["bool_param"].GetBoolParam() {
+		t.Error("Expected bool_param true")
+	}
+	if tensor.Parameters["int_param"].GetInt64Param() != 1 {
+		t.Error("Expected int_param 1")
+	}
+	if tensor.Parameters["int64_param"].GetInt64Param() != 2 {
+		t.Error("Expected int64_param 2")
+	}
+	if tensor.Parameters["uint64_param"].GetUint64Param() != 3 {
+		t.Error("Expected uint64_param 3")
+	}
+	if tensor.Parameters["double_param"].GetDoubleParam() != 4.5 {
+		t.Error("Expected double_param 4.5")
+	}
+	if tensor.Parameters["string_param"].GetStringParam() != "abc" {
+		t.Error("Expected string_param abc")
+	}
+}

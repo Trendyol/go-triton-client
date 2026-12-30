@@ -32,14 +32,6 @@ func NewClient(url string, verbose bool, connectionTimeout float64, networkTimeo
 
 	opts := CreateDialOptions(connectionTimeout, ssl, insecureConnection, keepAliveParameters)
 
-	// Prepare context with network timeout
-	ctx := context.Background()
-	if networkTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(networkTimeout*float64(time.Second)))
-		defer cancel()
-	}
-
 	grpcConnection, err := grpc.NewClient(url, opts...)
 	if err != nil {
 		return nil, err
@@ -211,6 +203,9 @@ func (c *client) GetModelConfig(ctx context.Context, modelName, modelVersion str
 	if err != nil {
 		return nil, err
 	}
+	if resp.Config == nil {
+		return nil, fmt.Errorf("model config is empty for model '%s'", modelName)
+	}
 
 	configResponse := &models.ModelConfigResponse{
 		Name:                 resp.Config.Name,
@@ -287,8 +282,11 @@ func (c *client) GetModelRepositoryIndex(ctx context.Context, options *options.O
 		return nil, err
 	}
 
-	var index []models.ModelRepositoryIndexResponse
+	index := make([]models.ModelRepositoryIndexResponse, 0, len(resp.Models))
 	for _, model := range resp.Models {
+		if model == nil {
+			continue
+		}
 		index = append(index, models.ModelRepositoryIndexResponse{
 			Name:    model.Name,
 			Version: model.Version,
@@ -378,13 +376,20 @@ func (c *client) GetInferenceStatistics(ctx context.Context, modelName, modelVer
 	}
 
 	for i, modelStat := range resp.ModelStats {
+		if modelStat == nil {
+			continue
+		}
 		stat := models.InferenceStatisticsModelStat{
 			Name:           modelStat.Name,
 			Version:        modelStat.Version,
 			LastInference:  int(modelStat.LastInference),
 			InferenceCount: int(modelStat.InferenceCount),
 			ExecutionCount: int(modelStat.ExecutionCount),
-			InferenceStats: models.InferenceStatisticsInferenceStats{
+			BatchStats:     mapBatchStats(modelStat.BatchStats),
+			MemoryUsage:    mapMemoryUsage(modelStat.MemoryUsage),
+		}
+		if modelStat.InferenceStats != nil {
+			stat.InferenceStats = models.InferenceStatisticsInferenceStats{
 				Success:       mapInferenceStat(modelStat.InferenceStats.Success),
 				Fail:          mapInferenceStat(modelStat.InferenceStats.Fail),
 				Queue:         mapInferenceStat(modelStat.InferenceStats.Queue),
@@ -393,9 +398,7 @@ func (c *client) GetInferenceStatistics(ctx context.Context, modelName, modelVer
 				ComputeOutput: mapInferenceStat(modelStat.InferenceStats.ComputeOutput),
 				CacheHit:      mapInferenceStat(modelStat.InferenceStats.CacheHit),
 				CacheMiss:     mapInferenceStat(modelStat.InferenceStats.CacheMiss),
-			},
-			BatchStats:  mapBatchStats(modelStat.BatchStats),
-			MemoryUsage: mapMemoryUsage(modelStat.MemoryUsage),
+			}
 		}
 
 		inferenceStatsResponse.ModelStats[i] = stat
@@ -421,6 +424,9 @@ func (c *client) GetTraceSettings(ctx context.Context, modelName string, options
 	traceSettings := &models.TraceSettingsResponse{}
 
 	for key, settingValue := range resp.Settings {
+		if settingValue == nil {
+			continue
+		}
 		switch key {
 		case "trace_level":
 			traceSettings.TraceLevel = settingValue.Value
@@ -507,6 +513,9 @@ func (c *client) GetLogSettings(ctx context.Context, options *options.Options) (
 	logSettings := &models.LogSettingsResponse{}
 
 	for key, settingValue := range resp.Settings {
+		if settingValue == nil {
+			continue
+		}
 		switch v := settingValue.ParameterChoice.(type) {
 		case *grpc_generated_v2.LogSettingsResponse_SettingValue_StringParam:
 			switch key {
@@ -548,8 +557,11 @@ func (c *client) GetSystemSharedMemoryStatus(ctx context.Context, name string, o
 		return nil, fmt.Errorf("failed to get system shared memory status for region '%s': %w", name, err)
 	}
 
-	var status []models.SystemSharedMemoryStatusResponse
+	status := make([]models.SystemSharedMemoryStatusResponse, 0, len(resp.Regions))
 	for _, stat := range resp.Regions {
+		if stat == nil {
+			continue
+		}
 		status = append(status, models.SystemSharedMemoryStatusResponse{
 			Name: stat.Name,
 		})
@@ -607,8 +619,11 @@ func (c *client) GetCUDASharedMemoryStatus(ctx context.Context, name string, opt
 		return nil, fmt.Errorf("failed to get CUDA shared memory status for name '%s': %w", name, err)
 	}
 
-	var status []models.CUDASharedMemoryStatusResponse
+	status := make([]models.CUDASharedMemoryStatusResponse, 0, len(resp.Regions))
 	for regionName, regionStatus := range resp.Regions {
+		if regionStatus == nil {
+			continue
+		}
 		status = append(status, models.CUDASharedMemoryStatusResponse{
 			Name:     regionName,
 			ByteSize: regionStatus.ByteSize,

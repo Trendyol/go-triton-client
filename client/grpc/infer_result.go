@@ -10,77 +10,63 @@ import (
 // InferResult represents the result of an inference operation using gRPC.
 type InferResult struct {
 	*base.BaseInferResult
-	outputBufferLengths map[string]int
+	outputBuffers map[string][]byte
 }
 
 // NewInferResult creates a new gRPC InferResult instance.
 func NewInferResult(responseWrapper base.ResponseWrapper, verbose bool) (base.InferResult, error) {
-	result := base.InferOutputs{}
-	var buffer []byte
-
 	response, ok := responseWrapper.GetResponse().(*grpc_generated_v2.ModelInferResponse)
 	if !ok {
 		return nil, fmt.Errorf("invalid response type")
 	}
-	result.ModelName = response.ModelName
-	result.ModelVersion = response.ModelVersion
 
-	outputNameToBufferMap := make(map[string]int, len(response.Outputs))
-	outputBufferLengths := make(map[string]int, len(response.Outputs))
+	result := base.InferOutputs{
+		ModelName:    response.ModelName,
+		ModelVersion: response.ModelVersion,
+		Outputs:      make([]*base.BaseInferOutput, len(response.Outputs)),
+	}
 
-	outputs := make([]*base.BaseInferOutput, len(response.Outputs))
+	outputBuffers := make(map[string][]byte, len(response.Outputs))
+	var singleBuffer []byte
+	var outputNameToBufferMap map[string]int
+
 	if len(response.Outputs) == 1 && len(response.RawOutputContents) == 1 {
 		output := response.Outputs[0]
-		buffer = response.RawOutputContents[0]
-		outputNameToBufferMap[output.GetName()] = 0
-		outputBufferLengths[output.GetName()] = len(buffer)
-		outputs[0] = &base.BaseInferOutput{
+		singleBuffer = response.RawOutputContents[0]
+		outputBuffers[output.GetName()] = singleBuffer
+		outputNameToBufferMap = map[string]int{output.GetName(): 0}
+		result.Outputs[0] = &base.BaseInferOutput{
 			Name:     output.Name,
 			Datatype: output.Datatype,
 			Shape:    output.Shape,
 		}
 	} else {
-		totalLen := 0
-		for _, b := range response.RawOutputContents {
-			totalLen += len(b)
-		}
-		buffer = make([]byte, 0, totalLen)
-		bufferIndex := 0
 		for i, output := range response.Outputs {
 			var dataBuffer []byte
 			if i < len(response.RawOutputContents) {
 				dataBuffer = response.RawOutputContents[i]
 			}
-
-			modelOutput := &base.BaseInferOutput{
+			outputBuffers[output.GetName()] = dataBuffer
+			result.Outputs[i] = &base.BaseInferOutput{
 				Name:     output.Name,
 				Datatype: output.Datatype,
 				Shape:    output.Shape,
 			}
-
-			outputNameToBufferMap[output.GetName()] = bufferIndex
-			outputBufferLengths[output.GetName()] = len(dataBuffer)
-			bufferIndex += len(dataBuffer)
-			buffer = append(buffer, dataBuffer...)
-
-			outputs[i] = modelOutput
 		}
 	}
 
-	result.Outputs = outputs
-
 	if verbose {
 		fmt.Println("GRPC Response:", response)
-		fmt.Println("Buffer:", buffer)
+		fmt.Println("RawOutputContents:", response.RawOutputContents)
 	}
 
 	return &InferResult{
 		BaseInferResult: &base.BaseInferResult{
 			OutputsResponse:       result,
 			OutputNameToBufferMap: outputNameToBufferMap,
-			Buffer:                buffer,
+			Buffer:                singleBuffer,
 		},
-		outputBufferLengths: outputBufferLengths,
+		outputBuffers: outputBuffers,
 	}, nil
 }
 
@@ -146,22 +132,22 @@ func getAsSlice[T any](name string, inferResult *InferResult, deserializer func(
 		return nil, err
 	}
 
+	if inferResult.outputBuffers != nil {
+		dataBuffer, ok := inferResult.outputBuffers[name]
+		if !ok {
+			return nil, fmt.Errorf("output %s not found in buffer map", name)
+		}
+		return deserializer(dataBuffer)
+	}
+
 	startIndex, ok := inferResult.OutputNameToBufferMap[name]
 	if !ok {
 		return nil, fmt.Errorf("output %s not found in buffer map", name)
 	}
 
-	length, hasLen := inferResult.outputBufferLengths[name]
-	if !hasLen {
-		length = len(inferResult.Buffer) - startIndex
+	if startIndex < 0 || startIndex > len(inferResult.Buffer) {
+		return nil, fmt.Errorf("output %s buffer bounds [%d:%d] out of range (buffer len %d)", name, startIndex, len(inferResult.Buffer), len(inferResult.Buffer))
 	}
 
-	endIndex := startIndex + length
-	if startIndex < 0 || length < 0 || endIndex > len(inferResult.Buffer) {
-		return nil, fmt.Errorf("output %s buffer bounds [%d:%d] out of range (buffer len %d)", name, startIndex, endIndex, len(inferResult.Buffer))
-	}
-
-	dataBuffer := inferResult.Buffer[startIndex:endIndex]
-
-	return deserializer(dataBuffer)
+	return deserializer(inferResult.Buffer[startIndex:])
 }
